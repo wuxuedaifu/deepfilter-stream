@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import threading
+import warnings
+
 import numpy as np
 
 from .ringbuffer import RingBuffer
@@ -16,6 +18,23 @@ class Denoiser:
         self._model = model
         self.frame_size = model.frame_size
         self.sample_rate = model.sample_rate  # 48000
+        # Hops of delay the graph itself introduces. The dry path of the
+        # atten_lim mix has to match this exactly, or the dry copy arrives
+        # ahead of the enhanced copy and you hear the noise twice.
+        if hasattr(model, "group_delay_frames"):
+            self.group_delay_frames = int(model.group_delay_frames)
+        else:
+            # A custom model object that does not declare its delay. Guessing
+            # one hop is what produced the pre-echo this attribute exists to
+            # prevent, so say so rather than guess quietly.
+            warnings.warn(
+                f"{type(model).__name__} does not declare group_delay_frames; assuming 1 hop. "
+                "latency_ms and the atten_lim_db dry mix will be wrong if the graph delays "
+                "audio by more than one hop.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            self.group_delay_frames = 1
         self.atten_lim_db = atten_lim_db
         self._lock = threading.Lock()
         self.reset()
@@ -30,7 +49,10 @@ class Denoiser:
         self._cur_sr: int | None = None
         self._dry_delay = RingBuffer()
         if self.atten_lim_db is not None:
-            self._dry_delay.write(np.zeros(self.frame_size, dtype=np.float32))  # d-sample delay
+            # delay the dry copy by the graph's full group delay, not by one hop
+            self._dry_delay.write(
+                np.zeros(self.group_delay_samples, dtype=np.float32)
+            )
             self._lim = float(10.0 ** (-self.atten_lim_db / 20.0))
 
     def _guard(self) -> None:
@@ -41,9 +63,19 @@ class Denoiser:
             )
 
     @property
+    def group_delay_samples(self) -> int:
+        """Samples of delay between an input sample and its enhanced counterpart."""
+        return self.group_delay_frames * self.frame_size
+
+    @property
     def latency_ms(self) -> float:
-        # algorithmic minimum: trim offset d == frame_size samples.
-        return 1000.0 * self.frame_size / self.sample_rate
+        """End-to-end algorithmic delay of the graph, in milliseconds.
+
+        This is the full offset (STFT overlap-add plus the encoder's lookahead),
+        not the per-frame STFT minimum: an input sample reappears, enhanced,
+        ``group_delay_samples`` later. Device buffering adds to this.
+        """
+        return 1000.0 * self.group_delay_samples / self.sample_rate
 
     # ---- hot path ----
     def process_frame(self, frame: np.ndarray) -> np.ndarray:
