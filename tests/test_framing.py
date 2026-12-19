@@ -1,8 +1,8 @@
 """Framing is derived from the graph's shapes, not assumed."""
 import pytest
 
-from deepfilter_stream._meta import CANONICAL_FFT_SIZE, CANONICAL_HOP_SIZE
-from deepfilter_stream.framing import derive_framing, non_canonical_warning
+from deepfilter_stream._meta import CANONICAL_FFT_SIZE, CANONICAL_HOP_SIZE, KNOWN_GRIDS
+from deepfilter_stream.framing import derive_framing, unknown_grid_warning
 
 SHIPPED = {                      # dfn3-512-v1, as released
     "input_frame": (512,),
@@ -48,12 +48,31 @@ def test_n_freqs_agrees_with_the_graphs_own_spec_buffer():
         assert derive_framing(shapes).n_freqs == shapes["rolling_spec_buf_x"][1]
 
 
-def test_warning_names_the_consequence_only_for_non_canonical_grids():
-    assert non_canonical_warning(derive_framing(CANONICAL)) is None
-    msg = non_canonical_warning(derive_framing(SHIPPED))
+def test_both_trained_grids_are_recognised_and_do_not_warn():
+    """512/1024 is the torchDF variant, finetuned for that hop -- not a defect."""
+    for shapes in (SHIPPED, CANONICAL):
+        f = derive_framing(shapes)
+        assert f.known_as is not None, f"{f.hop_size}/{f.fft_size} should be a known grid"
+        assert unknown_grid_warning(f) is None
+    assert (512, 1024) in KNOWN_GRIDS
+    assert "finetuned" in KNOWN_GRIDS[(512, 1024)]
+
+
+def test_an_unrecognised_grid_warns_and_names_the_df_band():
+    # 256/512: plausible-looking, but no DeepFilterNet release was fitted to it
+    odd = dict(SHIPPED, input_frame=(256,), analysis_mem=(256,), rolling_spec_buf_x=(5, 257, 2))
+    f = derive_framing(odd)
+    assert f.known_as is None
+    msg = unknown_grid_warning(f)
     assert msg is not None
-    for fragment in ("1024-point", "512-sample hop", "513", "960", "480", "6.25%", "low"):
+    for fragment in ("fft_size=512", "hop_size=256", "257", "480/960", "512/1024"):
         assert fragment in msg, f"{fragment!r} missing from warning"
+
+
+def test_df_band_narrows_with_a_larger_fft():
+    """nb_df=96 is a bin count, so the deep-filter band moves with the bin width."""
+    assert derive_framing(CANONICAL).df_band_hz == pytest.approx(4800.0)
+    assert derive_framing(SHIPPED).df_band_hz == pytest.approx(4500.0)
 
 
 def test_group_delay_scales_with_conv_lookahead():

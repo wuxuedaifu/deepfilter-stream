@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ._meta import CANONICAL_FFT_SIZE, CANONICAL_HOP_SIZE, SAMPLE_RATE
+from ._meta import CANONICAL_FFT_SIZE, CANONICAL_HOP_SIZE, KNOWN_GRIDS, SAMPLE_RATE
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,18 @@ class Framing:
 
     @property
     def is_canonical(self) -> bool:
+        """True for upstream DeepFilterNet3's own 480/960 grid."""
         return self.hop_size == CANONICAL_HOP_SIZE and self.fft_size == CANONICAL_FFT_SIZE
+
+    @property
+    def known_as(self) -> str | None:
+        """Name of the trained grid this framing matches, or None if unrecognised."""
+        return KNOWN_GRIDS.get((self.hop_size, self.fft_size))
+
+    @property
+    def df_band_hz(self) -> float:
+        """Top of the deep-filtering band, which nb_df=96 bins addresses positionally."""
+        return 96 * SAMPLE_RATE / self.fft_size
 
 
 def derive_framing(shapes: dict[str, tuple[int, ...]]) -> Framing:
@@ -74,20 +85,22 @@ def derive_framing(shapes: dict[str, tuple[int, ...]]) -> Framing:
     )
 
 
-def non_canonical_warning(f: Framing) -> str | None:
-    """Message describing how a non-canonical grid degrades enhancement, or None."""
-    if f.is_canonical:
+def unknown_grid_warning(f: Framing) -> str | None:
+    """Message for a graph framed on a grid no DeepFilterNet release was fitted to.
+
+    Returns None for a recognised grid -- including the 512/1024 torchDF variant,
+    whose weights were finetuned for it -- because a recognised grid is not a
+    defect.
+    """
+    if f.known_as is not None:
         return None
     return (
-        f"This graph runs DeepFilterNet weights on a {f.fft_size}-point STFT with a "
-        f"{f.hop_size}-sample hop ({f.n_freqs} frequency bins, {f.frame_rate_ms:.2f} ms frame "
-        f"rate). DeepFilterNet3 was trained at fft_size={CANONICAL_FFT_SIZE} / "
-        f"hop_size={CANONICAL_HOP_SIZE} ({CANONICAL_FFT_SIZE // 2 + 1} bins, "
-        f"{1000.0 * CANONICAL_HOP_SIZE / SAMPLE_RATE:.2f} ms). The ERB filter bank is rebuilt "
-        "from the bin width and so compensates, but the deep-filtering stage addresses its "
-        f"first nb_df bins positionally: those coefficients land "
-        f"{abs(100 * (1 - CANONICAL_FFT_SIZE / f.fft_size)):.2f}% "
-        f"{'low' if f.fft_size > CANONICAL_FFT_SIZE else 'high'} in frequency, and the "
-        "recurrent stages advance at the wrong frame rate. Expect reduced enhancement quality. "
-        "Pass warn_on_non_canonical_grid=False to silence."
+        f"This graph is framed at fft_size={f.fft_size} / hop_size={f.hop_size} "
+        f"({f.n_freqs} frequency bins, {f.frame_rate_ms:.2f} ms per frame), which does not match "
+        f"any DeepFilterNet grid known to this package ({', '.join(f'{h}/{n}' for h, n in KNOWN_GRIDS)}). "
+        "The ERB filter bank is rebuilt from the bin width, so the model will load and run, but "
+        "its weights were fitted to a different filter bank, and the deep-filtering stage "
+        f"addresses its first nb_df bins positionally -- here 0-{f.df_band_hz:.0f} Hz. Unless this "
+        "graph was trained or finetuned at this framing, expect degraded enhancement. Pass "
+        "warn_on_unknown_grid=False to silence."
     )

@@ -5,12 +5,25 @@ __version__ = "0.1.0"
 # Fixed audio contract for the shipped DeepFilterNet3 torchDF model.
 SAMPLE_RATE = 48000
 
-# DeepFilterNet3's training-time STFT grid (DeepFilterNet3/config.ini, [df]):
-#   sr = 48000, fft_size = 960, hop_size = 480  ->  481 bins, 10.00 ms frame rate.
-# A graph framed differently still runs, because the ERB filter bank is rebuilt
-# from the bin width, but the deep-filtering stage indexes bins positionally and
-# the recurrent stages assume the training frame rate. DeepFilterModel compares
-# the loaded graph against these and warns when they differ.
+# STFT grids that DeepFilterNet weights have actually been trained or finetuned
+# for, keyed by (hop_size, fft_size) at 48 kHz:
+#
+#   (480, 960)   upstream DeepFilterNet3 (DeepFilterNet3/config.ini, [df]):
+#                481 bins, exactly 10.00 ms per frame.
+#   (512, 1024)  the torchDF streaming variant this package ships. grazder
+#                raised the hop from 480 to 512 to make the FFT a power of two
+#                and *finetuned the model for 3 epochs to adapt it to the new
+#                filter bank* (torchDF/README.md, torchDF_main branch);
+#                513 bins, 10.67 ms per frame, checkpoint model_123.ckpt.best.
+#
+# A graph on some other grid still loads -- the ERB filter bank is rebuilt from
+# the bin width and nothing has a bin-dependent shape -- but its weights would
+# never have seen that filter bank, and the deep-filtering stage indexes its
+# first nb_df bins positionally. DeepFilterModel warns for grids not listed here.
+KNOWN_GRIDS = {
+    (480, 960): "upstream DeepFilterNet3",
+    (512, 1024): "DeepFilterNet3 torchDF (finetuned for hop 512)",
+}
 CANONICAL_FFT_SIZE = 960
 CANONICAL_HOP_SIZE = 480
 

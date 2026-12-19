@@ -126,26 +126,28 @@ def worker():
     # ... process audio
 ```
 
-## Known issue: the shipped model's STFT grid
+## Why the hop is 512, not 480
 
-The released graph (`dfn3-512-v1`) runs DeepFilterNet3's weights on a **1024-point STFT with
-a 512-sample hop** (513 frequency bins, 10.67 ms frame rate). DeepFilterNet3 was *trained* at
-**`fft_size = 960`, `hop_size = 480`** — 481 bins, 10.00 ms — per `DeepFilterNet3/config.ini`.
+Upstream DeepFilterNet3 is trained at `fft_size = 960`, `hop_size = 480` — 481 bins, exactly
+10.00 ms per frame at 48 kHz (`DeepFilterNet3/config.ini`, `[df]`). The graph shipped here runs
+at **1024 / 512** (513 bins, 10.67 ms).
 
-The mismatch does not raise an error, because nothing in the graph has a shape that depends
-on the bin count: the ERB filter bank is rebuilt from the bin width (so the 32 band edges
-land within 75 Hz of where they belong, and coarse noise suppression still works), and the
-encoder's input is 32 bands wide either way. What does *not* self-correct:
+That is not a misconfiguration. It is [grazder's `torchDF`
+export](https://github.com/grazder/DeepFilterNet/tree/torchDF_main/torchDF), which raised the
+hop to make the FFT a power of two and **finetuned the model for 3 epochs to adapt it to the
+new filter bank** (checkpoint `model_123.ckpt.best`). The ONNX this package downloads is
+byte-identical to that export — sha256 `b758c49d…`, pinned in `_meta.ASSETS`. The ERB filter
+bank is rebuilt from the actual bin width at load time, so the 32 band edges land close to
+where they belong, and the weights were fitted to that rebuilt bank.
 
-- the deep-filtering stage addresses its first `nb_df = 96` bins **positionally**, so it
-  covers 0–4500 Hz instead of 0–4800 Hz and every learned coefficient sits 6.25% low in
-  frequency;
-- the GRUs and the 5-tap deep filter advance 10.67 ms per step instead of the 10.00 ms they
-  were trained at.
+One consequence is worth knowing: `nb_df = 96` is a **bin count**, so the deep-filtering stage
+covers 0–4800 Hz at 960 but **0–4500 Hz at 1024**. Upstream picked 96 bins to reach the
+paper's f_DF ≈ 5 kHz; this variant's deep filtering spans ~300 Hz less. `framing.df_band_hz`
+reports it.
 
-Expect weaker and less clean enhancement than upstream DeepFilterNet3. `DeepFilterModel`
-emits a `RuntimeWarning` describing this on load; pass `warn_on_non_canonical_grid=False` to
-silence it. The fix is a re-export of the torchDF graph at 480/960 and a new model release.
+`DeepFilterModel` warns only if a graph is framed on a grid *no* DeepFilterNet release was
+fitted to (see `_meta.KNOWN_GRIDS`); 480/960 and 512/1024 both load silently. Pass
+`warn_on_unknown_grid=False` to silence it.
 
 ## Model download
 
@@ -161,10 +163,17 @@ export DEEPFILTER_STREAM_MODEL_DIR=/path/to/folder
 
 ## Attribution
 
-`deepfilter-stream` bundles the DeepFilterNet3 model weights. The original work:
+`deepfilter-stream` ships a DeepFilterNet3 ONNX graph it did not train or export.
 
-- Repository: <https://github.com/Rikorose/DeepFilterNet>
-- Paper: arXiv:2110.05588 — "DeepFilterNet: A Low Complexity Speech Enhancement Framework
-  for Full-Band Audio based on Deep Filtering"
+- Original model and research — Hendrik Schröter et al.:
+  <https://github.com/Rikorose/DeepFilterNet>
+  arXiv:2110.05588, "DeepFilterNet: A Low Complexity Speech Enhancement Framework for
+  Full-Band Audio based on Deep Filtering"; arXiv:2205.05474, "DeepFilterNet2".
+- **The streaming ONNX graph this package downloads** — grazder's `torchDF` export:
+  <https://github.com/grazder/DeepFilterNet/tree/torchDF_main/torchDF>
+  A single fused graph with all 13 recurrent/buffer states exposed as inputs and outputs,
+  finetuned for `hop_size = 512`. The released `denoiser_model.onnx` is byte-identical to
+  that export (sha256 `b758c49d…`). All this package adds is framing, resampling, state
+  threading and a live demo around it.
 
 Dual-licensed under **MIT** and **Apache 2.0** (your choice). See `LICENSE` and `NOTICE`.

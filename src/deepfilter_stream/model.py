@@ -8,7 +8,7 @@ import onnxruntime as ort
 
 from . import assets
 from ._meta import SAMPLE_RATE
-from .framing import derive_framing, non_canonical_warning
+from .framing import derive_framing, unknown_grid_warning
 
 
 class DeepFilterModel:
@@ -28,7 +28,7 @@ class DeepFilterModel:
         intra_op_num_threads: int | None = None,
         inter_op_num_threads: int | None = None,
         group_delay_frames: int | None = None,
-        warn_on_non_canonical_grid: bool = True,
+        warn_on_unknown_grid: bool = True,
     ) -> None:
         paths = assets.ensure_assets()
         onnx_path = model_path or str(paths["onnx"])
@@ -64,8 +64,8 @@ class DeepFilterModel:
                 stacklevel=2,
             )
 
-        if warn_on_non_canonical_grid:
-            msg = non_canonical_warning(self.framing)
+        if warn_on_unknown_grid:
+            msg = unknown_grid_warning(self.framing)
             if msg:
                 warnings.warn(msg, RuntimeWarning, stacklevel=2)
 
