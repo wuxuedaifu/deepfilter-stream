@@ -4,6 +4,11 @@ Pure onnxruntime + numpy; no torch/df/libdf needed. Run from repo root:
     python scripts/export_assets.py --onnx tests/data/denoiser_model.onnx \
         --wav tests/data/noisy_2s_48k.wav --out tests/data --ref-name reference_2s_48k.wav
 
+The reference clip is trimmed by the graph's full group delay, so it lines up
+sample-for-sample with the noisy input. The clip released alongside
+``dfn3-512-v1`` predates this and is 1024 samples (2 hops) late; regenerate it
+at the next model release.
+
 Note on release artifacts
 --------------------------
 The canonical release artifacts are the committed files
@@ -20,6 +25,8 @@ import argparse, json, hashlib, pathlib
 import numpy as np
 import onnxruntime as ort
 import soundfile as sf
+
+from deepfilter_stream.framing import derive_framing
 
 LINSPACE_ERB = (-60.0, -90.0)
 LINSPACE_DF = (0.001, 0.0001)
@@ -52,7 +59,15 @@ def main():
     sess = ort.InferenceSession(a.onnx, providers=["CPUExecutionProvider"])
     inputs = {i.name: i for i in sess.get_inputs()}
     out_names = [o.name for o in sess.get_outputs()]
-    fsz = int(inputs["input_frame"].shape[0]); fft = 2 * fsz
+    shapes = {n: tuple(int(d) if isinstance(d, int) else -1 for d in i.shape)
+              for n, i in inputs.items()}
+    fr = derive_framing(shapes)
+    fsz, fft = fr.hop_size, fr.fft_size
+    # Trim the graph's FULL algorithmic delay, not just the STFT overlap. The
+    # overlap is only the first hop of it; the encoder's conv lookahead adds
+    # more. Trimming `fft - fsz` leaves the reference late by the remainder,
+    # which silently mis-aligns anything that compares it with the input.
+    d = fr.group_delay_samples
     nb_bands = int(np.prod(inputs["erb_norm_state"].shape))
     nb_df = int(np.prod(inputs["band_unit_norm_state"].shape))
 
@@ -63,7 +78,7 @@ def main():
     if noisy.ndim > 1:
         noisy = noisy.mean(axis=1)
     orig = noisy.shape[0]; pad_div = (fsz - orig % fsz) % fsz; orig_p = orig + pad_div
-    x = np.pad(noisy, (0, fft + pad_div)).astype(np.float32)
+    x = np.pad(noisy, (0, d + pad_div)).astype(np.float32)
     st = init_states(inputs, nb_bands, nb_df)
     buf = np.empty((x.shape[0] // fsz) * fsz, dtype=np.float32)
     for k in range(x.shape[0] // fsz):
@@ -72,13 +87,16 @@ def main():
         buf[k * fsz:(k + 1) * fsz] = res[0]
         for nm, val in zip(list(inputs)[1:], res[1:]):
             st[nm] = val
-    enh = buf[fft - fsz: orig_p + (fft - fsz)]
+    enh = buf[d:orig_p + d]
     sf.write(out / a.ref_name, enh, sr, subtype="PCM_16")
 
     def h(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
     (out / "meta.json").write_text(json.dumps({
         "model": "DeepFilterNet3_torchDF", "sample_rate": sr,
-        "frame_size": fsz, "fft_size": fft, "nb_bands": nb_bands, "nb_df": nb_df,
+        "frame_size": fsz, "fft_size": fft, "n_freqs": fr.n_freqs,
+        "nb_bands": nb_bands, "nb_df": nb_df,
+        "group_delay_frames": fr.group_delay_frames,
+        "group_delay_samples": fr.group_delay_samples,
         "input_names": list(inputs), "output_names": out_names,
         "sha256": {"onnx": h(a.onnx), "initial_states": h(out / "initial_states.npz")},
     }, indent=2))

@@ -13,12 +13,18 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: ruff check src tests
-      - name: Fetch model (optional; tests skip if absent)
-        continue-on-error: true
+      - name: Fetch model
         run: |
           curl -fL -o tests/data/denoiser_model.onnx \
-            https://github.com/wuxuedaifu/deepfilter-stream/releases/download/model-dfn3-512-v1/denoiser_model.onnx || \
-            echo "model not available yet; model-dependent tests will skip"
+            https://github.com/wuxuedaifu/deepfilter-stream/releases/download/model-dfn3-512-v1/denoiser_model.onnx
       - run: pytest -m "not slow" -v
         env:
           DEEPFILTER_STREAM_MODEL_DIR: ${{ github.workspace }}/tests/data
+      # The model-free tests (framing, alignment, ring buffer, resampler) must
+      # pass even with no asset staged, so a download outage cannot turn the
+      # suite green by skipping everything that matters.
+      - name: Model-free tests must stand alone
+        run: |
+          rm -f tests/data/denoiser_model.onnx
+          pytest tests/test_framing.py tests/test_alignment.py tests/test_ringbuffer.py \
+                 tests/test_resample.py -v

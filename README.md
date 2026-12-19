@@ -79,16 +79,23 @@ deepfilter-stream --atten-lim-db 20       # blend 20 dB noise reduction with dry
 | `stream.reset()` | Reset stream state (GRU hidden states + buffers). |
 | `stream.sample_rate` | `48000` |
 | `stream.frame_size` | `512` |
-| `stream.latency_ms` | Per-frame STFT minimum (~10.7 ms for 512 samples at 48 kHz). |
+| `stream.latency_ms` | Full algorithmic delay of the graph (**32 ms** for the shipped model). |
+| `stream.group_delay_samples` | The same figure in samples (1536 = 3 hops). |
+| `model.framing` | Hop, FFT size, bin count and group delay, read off the ONNX graph. |
 
 ## Latency
 
 - **Hop size:** 512 samples @ 48 kHz = **10.67 ms** per frame.
-- **`latency_ms` property:** reports the per-frame STFT minimum (~10.7 ms), which is the
-  minimum algorithmic offset introduced by framing alone.
-- **Measured end-to-end algorithmic latency:** ~**32 ms** (≈ 3 hops), measured via impulse
-  benchmark. This reflects the actual signal delay through the STFT/iSTFT and GRU pipeline.
+- **Algorithmic delay:** **1536 samples = 3 hops = 32 ms.** One hop comes from the STFT
+  overlap-add, two from the encoder's convolutional lookahead. `latency_ms` reports this
+  full figure; it is derived from the graph's tensor shapes, not hardcoded, so a
+  re-exported model is described correctly.
 - **Real-world latency** adds device/buffer round-trip time on top of the algorithmic offset.
+
+If you mix the dry signal back in (`atten_lim_db`), the library delays the dry copy by the
+same 1536 samples. Versions before this fix delayed it by one hop, putting a raw copy of the
+noisy input 21 ms *ahead* of the enhanced copy — audible as pre-echo and as noise the
+denoiser appeared not to remove.
 
 ## Performance
 
@@ -97,9 +104,9 @@ Measured on a single CPU core (no GPU required):
 | Metric | Value |
 |---|---|
 | Single-stream RTF | ~0.145 (~7x faster than real-time) |
-| End-to-end algorithmic latency | ~32 ms (impulse benchmark, ~3 hops) |
 | Concurrent real-time streams | 16+ on a typical CPU |
 | Hop duration | 10.67 ms (512 samples @ 48 kHz) |
+| Algorithmic delay | 32 ms (1536 samples, 3 hops) |
 
 ## Concurrency
 
@@ -118,6 +125,27 @@ def worker():
     stream = model.new_stream()
     # ... process audio
 ```
+
+## Known issue: the shipped model's STFT grid
+
+The released graph (`dfn3-512-v1`) runs DeepFilterNet3's weights on a **1024-point STFT with
+a 512-sample hop** (513 frequency bins, 10.67 ms frame rate). DeepFilterNet3 was *trained* at
+**`fft_size = 960`, `hop_size = 480`** — 481 bins, 10.00 ms — per `DeepFilterNet3/config.ini`.
+
+The mismatch does not raise an error, because nothing in the graph has a shape that depends
+on the bin count: the ERB filter bank is rebuilt from the bin width (so the 32 band edges
+land within 75 Hz of where they belong, and coarse noise suppression still works), and the
+encoder's input is 32 bands wide either way. What does *not* self-correct:
+
+- the deep-filtering stage addresses its first `nb_df = 96` bins **positionally**, so it
+  covers 0–4500 Hz instead of 0–4800 Hz and every learned coefficient sits 6.25% low in
+  frequency;
+- the GRUs and the 5-tap deep filter advance 10.67 ms per step instead of the 10.00 ms they
+  were trained at.
+
+Expect weaker and less clean enhancement than upstream DeepFilterNet3. `DeepFilterModel`
+emits a `RuntimeWarning` describing this on load; pass `warn_on_non_canonical_grid=False` to
+silence it. The fix is a re-export of the torchDF graph at 480/960 and a new model release.
 
 ## Model download
 
