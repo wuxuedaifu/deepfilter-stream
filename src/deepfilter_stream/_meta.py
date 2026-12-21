@@ -1,6 +1,6 @@
 """Package version + model release metadata (single source of truth)."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # Fixed audio contract for the shipped DeepFilterNet3 torchDF model.
 SAMPLE_RATE = 48000
